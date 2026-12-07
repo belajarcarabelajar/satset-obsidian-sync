@@ -1,3 +1,9 @@
+> **Archived (December 2026).** This plugin no longer works. It synced from the old Satset sync server (`/functions/v1/sync-notes`), which was shut down when Satset moved to Cloudflare. The repository stays readable, but it gets no updates or fixes.
+>
+> To move a note into Obsidian, open it in Satset, use **Export Note** (Ctrl+E), and save the file as `.md` in your vault. Notes in Satset are end-to-end encrypted; an exported file is plain text on your disk, so keep the vault on an encrypted drive.
+>
+> To remove the plugin: Obsidian > Settings > Community plugins > Satset Sync > Uninstall, then revoke its API key in Satset (Profile > Integrations > API Keys).
+
 # Satset Sync for Obsidian
 
 Synchronize your [Satset Note-taking](https://satset-notetaking.pages.dev) notes directly into your Obsidian vault — including **encrypted notes** with automatic decryption.
