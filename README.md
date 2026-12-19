@@ -1,8 +1,6 @@
-> **Archived (December 2026).** This plugin no longer works. It synced from the old Satset sync server (`/functions/v1/sync-notes`), which was shut down when Satset moved to Cloudflare. The repository stays readable, but it gets no updates or fixes.
+> **Port in progress (December 2026).** Version 1.3.0 and older no longer work: they call a sync server that was shut down when Satset moved to Cloudflare. Version 2.0.0 is being ported to the current Satset API and is not released yet.
 >
-> To move a note into Obsidian, open it in Satset, use **Export Note** (Ctrl+E), and save the file as `.md` in your vault. Notes in Satset are end-to-end encrypted; an exported file is plain text on your disk, so keep the vault on an encrypted drive.
->
-> To remove the plugin: Obsidian > Settings > Community plugins > Satset Sync > Uninstall, then revoke its API key in Satset (Profile > Integrations > API Keys).
+> Until then, to move a note into Obsidian, open it in Satset, use **Export Note** (Ctrl+E), and save the file as `.md` in your vault. An exported file is plain text on your disk, so keep the vault on an encrypted drive.
 
 # Satset Sync for Obsidian
 
@@ -90,27 +88,30 @@ Your notes will appear in the `Satset/` folder (configurable in settings).
 >
 > **These files are NOT encrypted at rest by the plugin.**  
 >
-> Satset's encryption covers **transmission** (HTTPS) and **server-side storage** (AES-GCM 256-bit). It is **not** end-to-end encryption: the Satset server holds everything needed to derive the decryption key (see below). Once notes reach your device, the plugin decrypts them and writes plaintext Markdown files.  
+> From version 2.0.0, notes are end-to-end encrypted until they reach your device: the Satset server never sees your passphrase or the unwrapped data key. Once notes reach your device, the plugin decrypts them and writes plaintext Markdown files.  
 >
 > If you require security for your local notes, you **must** use full-disk encryption (e.g., BitLocker, FileVault, LUKS) or an encrypted container (e.g., VeraCrypt) for your Obsidian vault.  
 >
 > For a detailed explanation, see [Security Overview](docs/SECURITY_OVERVIEW.md).
 
-- Encrypted notes are stored on the Satset server with **AES-GCM 256-bit**, using a key derived with **PBKDF2**
-- The plugin derives the decryption key locally from your user ID, email and an encryption salt, all returned by the server's `/config` endpoint. The plugin never sends the key, but the server has the same inputs and could derive it, so this does not hide your notes from the Satset server
-- The plugin sends requests only to the server in the **Supabase project URL** setting (default `https://api.belajarcarabelajar.com`), over HTTPS
+From version 2.0.0:
+
+- Notes are end-to-end encrypted in the Satset web app with **AES-GCM 256-bit** under a random data key; the server stores only ciphertext and that data key wrapped by a key derived from your encryption passphrase (**PBKDF2-SHA256, 600,000 iterations**)
+- The plugin uses a **read key** (an API key that can only read your notes) to fetch ciphertext and the wrapped data key, then unwraps and decrypts on your device with your passphrase
+- Your passphrase is saved in the plugin's `data.json`, so anyone with a copy of your vault folder can read every synced note
+- The plugin sends requests only to the Satset server URL in its settings (default `https://satset.belajarcarabelajar.com`), over HTTPS
 - No third-party servers or analytics are involved
 
 ## 🏗 How It Works
 
 ```text
-Satset Web App → Supabase (encrypted) → Obsidian Plugin (decrypt locally) → Markdown files
+Satset Web App (encrypts) → Satset server (ciphertext only) → Obsidian Plugin (decrypts locally) → Markdown files
 ```
 
-1. Plugin authenticates using your API key via a Supabase Edge Function
-2. Fetches notes updated since the last sync
-3. Encrypted notes are decrypted locally using your encryption key
-4. Notes are written as `.md` files with YAML frontmatter
+1. Plugin authenticates with your read key
+2. Fetches the wrapped data key once and unlocks it with your passphrase
+3. Fetches notes changed since the last sync and decrypts them locally
+4. Writes notes as `.md` files with YAML frontmatter, and removes files whose notes were deleted in Satset (a file you edited locally is kept as a conflict copy)
 
 ## 🔧 Troubleshooting
 
