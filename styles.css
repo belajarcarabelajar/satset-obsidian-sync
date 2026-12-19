@@ -1,0 +1,10 @@
+/* Satset Sync — Plugin Styles */
+
+.satset-status-connected p {
+    color: var(--text-success);
+    font-weight: bold;
+}
+
+.satset-api-key-input {
+    width: 100%;
+}
