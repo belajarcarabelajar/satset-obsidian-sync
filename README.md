@@ -1,4 +1,4 @@
-> **Version 2.0.0 (December 2026, not released yet).** This branch is version 2.0.0, which syncs from the current Satset API with a **read key** and your **encryption passphrase**. Version 1.3.0 and older no longer work: they call a sync server that was shut down when Satset moved to Cloudflare. Once a 2.0.0 release is listed under [Releases](https://github.com/belajarcarabelajar/satset-obsidian-sync/releases), update, create a read key and connect again (see [Getting Started](#-getting-started)); your sync folder and interval are kept.
+> **Version 2.0.0 (December 2026) is released.** Version 2.0.0 syncs from the current Satset API with a **read key** and your **encryption passphrase**. Version 1.3.0 and older no longer work: they call a sync server that was shut down when Satset moved to Cloudflare. Update to the [latest release](https://github.com/belajarcarabelajar/satset-obsidian-sync/releases/latest), create a read key and connect again (see [Getting Started](#-getting-started)); your sync folder and interval are kept.
 >
 > Obsidian sync needs a Satset **Pro** or **Team** plan.
 
@@ -20,7 +20,7 @@ Synchronize your [Satset Note-taking](https://satset-notetaking.pages.dev) notes
 
 ### Manual Installation from GitHub Releases (Recommended)
 
-1. Open [Releases](https://github.com/belajarcarabelajar/satset-obsidian-sync/releases), pick release 2.0.0 or later (older releases cannot connect to the current Satset), and download these three files:
+1. Open the [latest release](https://github.com/belajarcarabelajar/satset-obsidian-sync/releases/latest) (2.0.0 or later; older releases cannot connect to the current Satset) and download these three files:
    - `main.js`
    - `manifest.json`
    - `styles.css`
