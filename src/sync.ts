@@ -1,47 +1,44 @@
 /**
  * Satset Sync - Sync Service
  *
- * Handles communication with the Satset sync-notes Edge Function via API Key,
- * writing/updating Markdown files in Obsidian, and AES-GCM decryption.
+ * Reads notes from the Satset sync API with a read key, decrypts them on this device
+ * with the user's passphrase, and writes them as Markdown files into the vault.
  *
- * Smart Sync: Uses satset_id in frontmatter to prevent duplicates,
- * handles renames, and supports incremental sync.
+ * Smart Sync: satset_id in frontmatter prevents duplicates and follows renames; a keyset
+ * cursor "<updated_at>|<id>" makes each run fetch only what changed.
  *
- * Retry: HTTP requests use exponential backoff (3 retries) for transient errors.
- *
- * Soft Delete: Notes deleted on the web are moved to the local Obsidian trash.
+ * Deletion: after paging, the id list of the account decides which local files are gone.
  */
-import { Notice, Vault, TFile, TFolder, normalizePath, requestUrl, RequestUrlParam } from "obsidian";
-import type SatsetSyncPlugin from "./main";
+import { Notice, TFile, TFolder, normalizePath } from "obsidian";
+import type { App } from "obsidian";
+import type { SatsetSyncSettings } from "./settings";
+import { NotV3Error, UserKey, WrongPassphraseError, decryptField, unwrapDek } from "./crypto";
+import { ApiError, Transport, apiErrorMessage, apiGet, obsidianTransport } from "./api";
 import {
     PermanentError,
-    checkSupabaseUrl,
     extractFrontmatterValue,
-    holdCursor,
-    isLaterTime,
-    isPermanentError,
     renameFrontmatterKey,
     sanitizeFilename,
     yamlQuote,
 } from "./util";
 
-// ── Encryption Constants (must match Satset web app) ──
-const ENCRYPTION_VERSION_V1 = "v1";
-const ENCRYPTION_VERSION_V2 = "v2";
-const PBKDF2_ITERATIONS_V1 = 100000;
-const PBKDF2_ITERATIONS_V2 = 600000;
-const KEY_LENGTH = 256;
-
-// ── Retry Constants ──
-const MAX_RETRIES = 3;
-const BASE_DELAY_MS = 1000; // 1s → 2s → 4s
-
 // ── Paging Constants ──
-// The Edge Function returns at most this many notes per page; a shorter page is the last one.
-const PAGE_SIZE = 50;
 const MAX_PAGES = 1000;
 
 // ── Interfaces ──
+export interface SyncHost {
+    settings: SatsetSyncSettings;
+    saveSettings(): Promise<void>;
+    app: Pick<App, "vault" | "fileManager">;
+}
+
+export type { HttpRequest, HttpResponse, Transport } from "./api";
+
+export interface SyncDeps {
+    transport?: Transport;
+    sleep?: (ms: number) => Promise<void>;
+}
+
 interface SatsetNote {
     id: string;
     title: string;
@@ -55,70 +52,44 @@ interface SatsetNote {
     timestamp: number;
 }
 
-interface ConfigResponse {
-    userId: string;
-    email: string;
-    encryptionSalt: string | null;
+interface KeyResponse extends UserKey {
+    email: string | null;
 }
 
-interface DeletedNote {
-    note_id: string;
-    deleted_at: string;
+interface NotesPage {
+    notes?: SatsetNote[];
+    next?: string | null;
 }
 
-type Keyring = Record<string, CryptoKey>;
+interface RunCounts {
+    created: number;
+    updated: number;
+    renamed: number;
+    skipped: number;
+    notV3: number;
+    decryptFailed: number;
+    failed: number;
+}
 
-// ── Crypto Helpers ──
-function base64ToArrayBuffer(base64: string): ArrayBuffer {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
+function describeError(error: unknown): string {
+    if (error instanceof WrongPassphraseError) {
+        return "Wrong encryption passphrase. Check it in the Satset Sync settings.";
     }
-    return bytes.buffer;
+    return error instanceof Error ? error.message : String(error);
 }
 
-async function deriveEncryptionKey(passphrase: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
-    const encoder = new TextEncoder();
-    const keyMaterial = await crypto.subtle.importKey(
-        "raw",
-        encoder.encode(passphrase),
-        "PBKDF2",
-        false,
-        ["deriveBits", "deriveKey"]
-    );
-    return crypto.subtle.deriveKey(
-        { name: "PBKDF2", salt: salt as BufferSource, iterations, hash: "SHA-256" },
-        keyMaterial,
-        { name: "AES-GCM", length: KEY_LENGTH },
-        false,
-        ["decrypt"]
-    );
-}
+const cursorOf = (note: SatsetNote): string => note.updated_at + "|" + note.id;
 
-async function decryptText(encrypted: string, keyring: Keyring): Promise<string> {
-    if (!encrypted) return encrypted;
-    if (!encrypted.includes("|")) return encrypted;
-
-    const parts = encrypted.split("|");
-    if (parts.length !== 4) throw new Error("Invalid encrypted format");
-
-    const [version, , ivB64, ciphertextB64] = parts;
-    const key = keyring[version];
-
-    if (!key) throw new Error(`No decryption key available for version: ${version}`);
-
-    const iv = new Uint8Array(base64ToArrayBuffer(ivB64));
-    const ciphertext = new Uint8Array(base64ToArrayBuffer(ciphertextB64));
-
-    const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
-    return new TextDecoder().decode(decrypted);
-}
+const plural = (n: number, word: string): string => n + " " + word + (n > 1 ? "s" : "");
 
 // ── Main Service ──
 export class SyncService {
-    private plugin: SatsetSyncPlugin;
-    private keyring: Keyring | null = null; // Stores { v1: Key, v2: Key }
+    private host: SyncHost;
+    private transport: Transport;
+    private sleep: (ms: number) => Promise<void>;
+
+    /** Unwrapped data key for this session, valid only for the inputs it was unwrapped from. */
+    private dekCache: { id: string; dek: CryptoKey } | null = null;
 
     // In-memory index: satset_id -> file path (built on each sync)
     private idToFileMap: Map<string, string> = new Map();
@@ -129,204 +100,83 @@ export class SyncService {
     /** Number of consecutive sync failures. Reset to 0 on successful sync. */
     public consecutiveFailures = 0;
 
-    constructor(plugin: SatsetSyncPlugin) {
-        this.plugin = plugin;
+    constructor(host: SyncHost, deps: SyncDeps = {}) {
+        this.host = host;
+        this.transport = deps.transport ?? obsidianTransport;
+        this.sleep = deps.sleep ?? ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)));
     }
 
-    // ── Utility ──
-
-    /** Promise-based sleep for retry delays. */
-    private sleep(ms: number): Promise<void> {
-        return new Promise(resolve => setTimeout(resolve, ms));
+    /** Drop the cached data key, for a changed read key or passphrase. */
+    forgetKey(): void {
+        this.dekCache = null;
     }
 
-    /**
-     * HTTP request to the sync-notes Edge Function with retry + exponential backoff.
-     *
-     * Headers:
-     * - `apikey` + `Authorization`: Supabase API gateway auth (anon key, public).
-     * - `x-api-key`: Our custom auth, validated inside the Edge Function.
-     *
-     * Retry policy:
-     * - Retries up to MAX_RETRIES times for transient errors (5xx, network failures).
-     * - Uses exponential backoff: 1s, 2s, 4s + random jitter (0–500ms).
-     * - Does NOT retry client errors (4xx) as they indicate permanent failures.
-     * - Permanent failures are thrown as PermanentError; retry is decided by that flag, never by message text.
-     */
-    private async request(path: string, options: Partial<RequestUrlParam> = {}): Promise<unknown> {
-        const { supabaseUrl, apiKey } = this.plugin.settings;
-        if (!supabaseUrl) throw new PermanentError("Supabase URL not configured.");
-        if (!apiKey) throw new PermanentError("API key not configured.");
-        // Checked before any request so the API key never leaves over plain http.
-        const urlError = checkSupabaseUrl(supabaseUrl);
-        if (urlError) throw new PermanentError(urlError);
+    private request(path: string): Promise<unknown> {
+        return apiGet(path, this.host.settings, this.transport, this.sleep);
+    }
 
-        const url = `${supabaseUrl}/functions/v1/sync-notes${path}`;
-        let lastError: Error = new Error("Request failed");
+    /** Fetch the wrapped data key and unwrap it with the passphrase. Throws WrongPassphraseError. */
+    private async unlock(): Promise<{ email: string; dek: CryptoKey }> {
+        const key = await this.request("key") as KeyResponse;
+        const { apiKey, passphrase } = this.host.settings;
+        if (!passphrase) throw new PermanentError("Encryption passphrase not set. Enter it in the Satset Sync settings.");
 
-        for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-            // Exponential backoff before retry (skip on first attempt)
-            if (attempt > 0) {
-                const jitter = Math.random() * 500;
-                const delay = BASE_DELAY_MS * Math.pow(2, attempt - 1) + jitter;
-                console.debug(
-                    `[Satset Sync] Retry ${attempt}/${MAX_RETRIES} in ${Math.round(delay)}ms...`
-                );
-                await this.sleep(delay);
-            }
-
-            try {
-                const response = await requestUrl({
-                    url,
-                    throw: false,
-                    ...options,
-                    headers: {
-                        "Content-Type": "application/json",
-                        "x-api-key": apiKey,
-                        ...options.headers,
-                    },
-                });
-
-                // ── Success ──
-                if (response.status >= 200 && response.status < 300) {
-                    try {
-                        return response.json;
-                    } catch {
-                        // response.json parses lazily and throws on a non-JSON body.
-                        throw new PermanentError(
-                            `Unexpected non-JSON response (HTTP ${response.status}).`
-                        );
-                    }
-                }
-
-                // ── Client errors (4xx): permanent, do NOT retry ──
-                if (response.status === 401) {
-                    throw new PermanentError(
-                        "Invalid or expired API key. Please generate a new one from the website."
-                    );
-                }
-                if (response.status === 403) {
-                    throw new PermanentError(
-                        "API key has been revoked. Generate a new one from the website."
-                    );
-                }
-                if (response.status >= 400 && response.status < 500) {
-                    let body = "";
-                    try {
-                        body = (response.text || "").slice(0, 200);
-                    } catch {
-                        // Body unreadable; the status alone is reported.
-                    }
-                    throw new PermanentError(`HTTP ${response.status}: ${body}`);
-                }
-
-                // ── Server errors (5xx) — transient, retry ──
-                lastError = new Error(
-                    `Server error (HTTP ${response.status}). ` +
-                    (attempt < MAX_RETRIES ? "Retrying..." : "All retries exhausted.")
-                );
-            } catch (error: unknown) {
-                const err = error instanceof Error ? error : new Error(String(error));
-
-                // A permanent error thrown above propagates immediately
-                if (isPermanentError(err)) {
-                    throw err;
-                }
-
-                // Network error or unexpected failure: retry
-                lastError = err;
-            }
+        // A passphrase change on the web rewraps the key, so the blob is part of the identity.
+        const id = [apiKey, passphrase, key.key_id, key.pass_salt, key.kdf_iterations, key.wrapped_dek_pass].join("\n");
+        if (this.dekCache?.id !== id) {
+            this.dekCache = null;
+            this.dekCache = { id, dek: await unwrapDek(key, passphrase) };
         }
-
-        // All retries exhausted
-        throw new Error(
-            `Request failed after ${MAX_RETRIES} retries: ${lastError.message}`
-        );
+        return { email: key.email ?? "", dek: this.dekCache.dek };
     }
 
-    /**
-     * Fetch the account behind the API key, store its identity and derive the
-     * decryption keys. Shared by connect() and syncNotes() so that an API key
-     * alone is enough for encrypted notes. Leaves the keyring null when the
-     * account has no encryption salt.
-     */
-    private async ensureKeyring(): Promise<ConfigResponse> {
-        const config = await this.request("/config", { method: "GET" }) as ConfigResponse;
-
-        // Read before it is overwritten below, or an account change is never seen.
-        const previousUserId = this.plugin.settings.userId;
-        if (previousUserId && previousUserId !== config.userId) {
-            // Sync history belongs to the previous account; the new one starts from scratch.
-            this.plugin.settings.lastSyncTime = "";
-            this.plugin.settings.syncedFiles = {};
+    /** Store the account email; another account starts its sync history from scratch. */
+    private rememberAccount(email: string): void {
+        const settings = this.host.settings;
+        if (settings.email && email && settings.email !== email) {
+            settings.cursor = "";
+            settings.syncedFiles = {};
         }
-
-        this.plugin.settings.userId = config.userId;
-        this.plugin.settings.email = config.email;
-        await this.plugin.saveSettings();
-
-        if (config.encryptionSalt) {
-            const salt = new Uint8Array(base64ToArrayBuffer(config.encryptionSalt));
-            const passphrase = `${config.userId}:${config.email}`;
-
-            // Derive both V1 and V2 keys for backward compatibility
-            const [keyV1, keyV2] = await Promise.all([
-                deriveEncryptionKey(passphrase, salt, PBKDF2_ITERATIONS_V1),
-                deriveEncryptionKey(passphrase, salt, PBKDF2_ITERATIONS_V2)
-            ]);
-
-            this.keyring = {
-                [ENCRYPTION_VERSION_V1]: keyV1,
-                [ENCRYPTION_VERSION_V2]: keyV2
-            };
-        } else {
-            this.keyring = null;
-        }
-
-        return config;
+        settings.email = email;
     }
 
-    /** Connect using API Key: fetch config and derive encryption keys. */
+    /** Connect: check the read key and the passphrase against the server. */
     async connect(): Promise<boolean> {
         try {
-            const config = await this.ensureKeyring();
-
-            if (!this.keyring) {
-                console.log("[Satset Sync] No encryption salt found. Encrypted notes will be skipped.");
-                new Notice("No encryption salt. Encrypted notes will be skipped.");
-            }
-
+            const { email } = await this.unlock();
+            this.rememberAccount(email);
+            await this.host.saveSettings();
             this.consecutiveFailures = 0;
-            new Notice(`Connected as ${config.email}`);
+            new Notice("Connected as " + (email || "your Satset account"));
             return true;
         } catch (error: unknown) {
             this.consecutiveFailures++;
-            const message = error instanceof Error ? error.message : String(error);
-            new Notice(`Connection failed: ${message}`);
+            new Notice("Connection failed: " + describeError(error));
             console.log("[Satset Sync] Connection error:", error);
             return false;
         }
     }
 
-    /** Disconnect: clear API Key, user data and the sync history tied to the account. */
+    /** Disconnect: clear the read key, passphrase, account and the sync history tied to it. */
     async disconnect(): Promise<void> {
-        this.plugin.settings.apiKey = "";
-        this.plugin.settings.userId = "";
-        this.plugin.settings.email = "";
+        const settings = this.host.settings;
+        settings.apiKey = "";
+        settings.passphrase = "";
+        settings.email = "";
         // Without this reset the next account would start from the old cursor and miss its older notes.
-        this.plugin.settings.lastSyncTime = "";
-        this.plugin.settings.syncedFiles = {};
+        settings.cursor = "";
+        settings.syncedFiles = {};
         this.idToFileMap.clear();
-        this.keyring = null;
+        this.dekCache = null;
         this.consecutiveFailures = 0;
-        await this.plugin.saveSettings();
+        await this.host.saveSettings();
         new Notice("Disconnected.");
     }
 
     /** Build an index of satset_id -> filePath by scanning the sync folder. */
     private async buildIdIndex(syncFolder: string): Promise<void> {
         this.idToFileMap.clear();
-        const vault: Vault = this.plugin.app.vault;
+        const vault = this.host.app.vault;
         const normalizedFolder = normalizePath(syncFolder);
         const folder = vault.getAbstractFileByPath(normalizedFolder);
 
@@ -339,7 +189,7 @@ export class SyncService {
         for (const file of files) {
             try {
                 const content = await vault.cachedRead(file);
-                const satsetId = this.extractFrontmatterValue(content, "satset_id");
+                const satsetId = extractFrontmatterValue(content, "satset_id");
                 if (satsetId) {
                     this.idToFileMap.set(satsetId, file.path);
                 }
@@ -354,8 +204,8 @@ export class SyncService {
      * `silent` hides the "already running" Notice, for the auto-sync timer.
      */
     async syncNotes(options: { silent?: boolean } = {}): Promise<void> {
-        if (!this.plugin.settings.apiKey) {
-            new Notice("Please connect with an API key first.");
+        if (!this.host.settings.apiKey || !this.host.settings.passphrase) {
+            new Notice("Please connect with a read key and your encryption passphrase first.");
             return;
         }
 
@@ -373,248 +223,210 @@ export class SyncService {
     }
 
     private async runSync(): Promise<void> {
-        // Ensure keyring is ready. An API key alone is enough; the user id is filled from /config.
-        if (!this.keyring) {
-            try {
-                await this.ensureKeyring();
-            } catch (err: unknown) {
-                // Non-fatal; encrypted notes are held back and fetched again next sync
-                console.log("[Satset Sync] Could not prepare decryption keys:", err);
-            }
-        }
-
-        // Read after ensureKeyring: an account change resets the cursor there.
-        const { syncFolder, lastSyncTime } = this.plugin.settings;
-
         try {
-            // Build the ID -> file path index
+            // Nothing is written before the passphrase is proven right.
+            const { email, dek } = await this.unlock();
+            this.rememberAccount(email);
+
+            const { syncFolder } = this.host.settings;
             await this.buildIdIndex(syncFolder);
 
             new Notice("Syncing notes...");
             await this.ensureFolder(syncFolder);
 
-            let created = 0;
-            let updated = 0;
-            let skipped = 0;
-            let renamed = 0;
-            let decryptFailed = 0;
-            let failed = 0;
-            let held = 0;
+            const counts: RunCounts = { created: 0, updated: 0, renamed: 0, skipped: 0, notV3: 0, decryptFailed: 0, failed: 0 };
+            const paging = await this.pullNotes(dek, syncFolder, counts);
 
-            // Page cursor: largest updated_at seen, held notes included. It only drives paging.
-            // The saved cursor (lastSyncTime) is computed at the end and stays behind every held note.
-            let pageCursor = lastSyncTime;
-            const hold = { earliest: null as string | null, unparsable: false };
-            const holdNote = (note: SatsetNote): void => {
-                if (Number.isNaN(Date.parse(note.updated_at))) {
-                    hold.unparsable = true;
-                } else if (hold.earliest === null || isLaterTime(hold.earliest, note.updated_at)) {
-                    hold.earliest = note.updated_at;
-                }
-            };
-
-            for (let page = 1; ; page++) {
-                if (page > MAX_PAGES) {
-                    new Notice(`Sync paused after ${MAX_PAGES} pages. Run sync again to continue.`);
-                    break;
-                }
-
-                const since = pageCursor;
-                let query = "";
-                if (since) {
-                    query += `?since=${encodeURIComponent(since)}`;
-                }
-
-                const result = await this.request(`/${query}`, { method: "GET" }) as { notes?: SatsetNote[] };
-                const notes: SatsetNote[] = result.notes || [];
-
-                if (notes.length === 0) {
-                    break;
-                }
-
-                for (const note of notes) {
-                    // Compared as times: the cursor and the server value may differ in format.
-                    if (isLaterTime(note.updated_at, pageCursor)) {
-                        pageCursor = note.updated_at;
-                    }
-
-                    // One bad note must not stop the others: it is counted, held and retried next sync.
-                    try {
-                        if (note.encrypted) {
-                            if (!this.keyring) {
-                                held++;
-                                holdNote(note);
-                                continue;
-                            }
-                            try {
-                                note.title = await decryptText(note.title, this.keyring);
-                                note.content = note.content ? await decryptText(note.content, this.keyring) : "";
-                            } catch (err: unknown) {
-                                // Nothing is written, so an existing local copy stays as it is.
-                                console.log(`[Satset Sync] Decrypt failed for ${note.id}:`, err);
-                                decryptFailed++;
-                                holdNote(note);
-                                continue;
-                            }
-                        }
-
-                        const syncResult = await this.writeNoteSmartSync(note, syncFolder);
-                        if (syncResult === "created") created++;
-                        else if (syncResult === "updated") updated++;
-                        else if (syncResult === "renamed") renamed++;
-                        else if (syncResult === "skipped") skipped++;
-                    } catch (err: unknown) {
-                        console.log(`[Satset Sync] Could not write note ${note.id}:`, err);
-                        failed++;
-                        holdNote(note);
-                        continue;
-                    }
-
-                    // Batch save settings (every 10 items) to persist hashes
-                    if ((created + updated + renamed + skipped) % 10 === 0) {
-                        await this.plugin.saveSettings();
-                    }
-                }
-
-                if (notes.length < PAGE_SIZE) {
-                    // A short page is the last one
-                    break;
-                }
-
-                if (pageCursor === since) {
-                    // A full page that does not move the cursor would be fetched again forever.
-                    new Notice("Sync paused: the server returned the same page again. Run sync again later.");
-                    break;
-                }
-
-                new Notice(`Syncing... (processed ${created + updated + skipped + renamed} notes)`);
+            if (counts.notV3 > 0) {
+                new Notice(plural(counts.notV3, "note") + " not synced: finish the encryption migration in the Satset web app.");
+            }
+            if (counts.decryptFailed > 0) {
+                new Notice(plural(counts.decryptFailed, "note") + " could not be decrypted. Will retry on the next sync.");
             }
 
-            if (held > 0) {
-                new Notice(
-                    `${held} encrypted note${held > 1 ? "s" : ""} not synced: no decryption key. Will retry on the next sync.`
-                );
+            let reconciled: { deleted: number; kept: number } | null = null;
+            if (paging === "done") {
+                reconciled = await this.reconcile();
+                if (reconciled === null) new Notice("Deletion check failed, will retry");
+            } else if (paging === "rate_limited") {
+                new Notice(apiErrorMessage(429, "rate_limited"));
             }
-
-            // ── Soft Delete Sync ──
-            const deletions = await this.syncDeletions(syncFolder, lastSyncTime);
-
-            if (deletions === null) {
-                // Keep the old cursor so the next run asks /deleted for the same window again.
-                // Notes fetched again are skipped by their updated_at.
-                new Notice("Deletion check failed, will retry");
-            } else if (!hold.unparsable) {
-                this.plugin.settings.lastSyncTime = holdCursor(pageCursor, hold.earliest);
-            }
-            await this.plugin.saveSettings();
+            await this.host.saveSettings();
 
             // Sync run finished: reset failure counter
             this.consecutiveFailures = 0;
 
-            const deletedCount = deletions ? deletions.deleted : 0;
-            const keptCount = deletions ? deletions.kept : 0;
-
             const parts: string[] = [];
-            if (created > 0) parts.push(`${created} created`);
-            if (updated > 0) parts.push(`${updated} updated`);
-            if (renamed > 0) parts.push(`${renamed} renamed`);
-            if (skipped > 0) parts.push(`${skipped} skipped`);
-            if (deletedCount > 0) parts.push(`${deletedCount} deleted`);
-            if (keptCount > 0) parts.push(`${keptCount} kept as conflict`);
-            if (decryptFailed > 0) parts.push(`${decryptFailed} errors`);
-            if (failed > 0) parts.push(`${failed} failed`);
-            if (held > 0) parts.push(`${held} held`);
+            if (counts.created > 0) parts.push(counts.created + " created");
+            if (counts.updated > 0) parts.push(counts.updated + " updated");
+            if (counts.renamed > 0) parts.push(counts.renamed + " renamed");
+            if (counts.skipped > 0) parts.push(counts.skipped + " skipped");
+            if (reconciled && reconciled.deleted > 0) parts.push(reconciled.deleted + " deleted");
+            if (reconciled && reconciled.kept > 0) parts.push(reconciled.kept + " kept as conflict");
+            if (counts.decryptFailed > 0) parts.push(counts.decryptFailed + " errors");
+            if (counts.failed > 0) parts.push(counts.failed + " failed");
+            const held = counts.notV3 + counts.decryptFailed + counts.failed;
+            if (held > 0) parts.push(held + " held");
 
-            if (parts.length === 0 && deletions !== null) {
+            if (parts.length === 0 && reconciled !== null) {
                 new Notice("Already up to date.");
             } else {
-                new Notice(`Sync complete: ${parts.join(", ") || "no changes"}`);
+                new Notice("Sync complete: " + (parts.join(", ") || "no changes"));
             }
         } catch (error: unknown) {
             this.consecutiveFailures++;
-            const message = error instanceof Error ? error.message : String(error);
-            console.log(`[Satset Sync] Sync error (failure #${this.consecutiveFailures}):`, error);
-            new Notice(`Sync error: ${message}`);
+            console.log("[Satset Sync] Sync error (failure #" + this.consecutiveFailures + "):", error);
+            new Notice("Sync error: " + describeError(error));
         }
     }
 
     /**
-     * Sync deletions: query the /deleted endpoint and delete local files.
-     * A file edited since its last sync is kept as a conflict copy instead.
-     * Returns null when the check itself failed, so the caller keeps its cursor.
+     * Page through notes after the saved cursor. The saved cursor only moves over notes
+     * processed before the first held one, so the next run fetches every held note again.
+     * Progress is saved after each page, so an error on a later page keeps the earlier ones.
      */
-    private async syncDeletions(
-        syncFolder: string, lastSyncTime: string
-    ): Promise<{ deleted: number; kept: number } | null> {
-        try {
-            let query = "/deleted";
-            if (lastSyncTime) {
-                query += `?since=${encodeURIComponent(lastSyncTime)}`;
+    private async pullNotes(
+        dek: CryptoKey, syncFolder: string, counts: RunCounts
+    ): Promise<"done" | "rate_limited" | "paused"> {
+        const settings = this.host.settings;
+        let after = settings.cursor;
+        let holding = false;
+
+        for (let page = 1; ; page++) {
+            if (page > MAX_PAGES) {
+                new Notice("Sync paused after " + MAX_PAGES + " pages. Run sync again to continue.");
+                return "paused";
             }
 
-            const result = await this.request(query, { method: "GET" }) as {
-                deleted?: DeletedNote[];
-            };
-            const deletedNotes = result.deleted || [];
+            let result: NotesPage;
+            try {
+                result = await this.request("notes" + (after ? "?after=" + encodeURIComponent(after) : "")) as NotesPage;
+            } catch (error: unknown) {
+                if (error instanceof ApiError && error.status === 429) return "rate_limited";
+                throw error;
+            }
+            const notes = Array.isArray(result.notes) ? result.notes : [];
 
-            if (deletedNotes.length === 0) return { deleted: 0, kept: 0 };
+            for (const note of notes) {
+                const kept = await this.syncOneNote(note, dek, syncFolder, counts);
+                if (!kept) holding = true;
+                else if (!holding) settings.cursor = cursorOf(note);
 
-            const vault: Vault = this.plugin.app.vault;
-            let deletedCount = 0;
-            let keptCount = 0;
-
-            for (const del of deletedNotes) {
-                const existingPath = this.idToFileMap.get(del.note_id);
-                if (!existingPath) continue;
-
-                const file = vault.getAbstractFileByPath(existingPath);
-                if (!(file instanceof TFile)) continue;
-
-                try {
-                    // A missing hash means the last synced state is unknown, so the file is kept too.
-                    const localHash = await this.computeBodyHash(await vault.read(file));
-                    if (localHash !== this.plugin.settings.syncedFiles[del.note_id]) {
-                        const basename = file.basename;
-                        const conflictFilename = await this.backupAsConflict(file);
-                        new Notice(`"${basename}" was deleted on the web but edited here. \nKept as "${conflictFilename}".`);
-
-                        this.idToFileMap.delete(del.note_id);
-                        delete this.plugin.settings.syncedFiles[del.note_id];
-                        keptCount++;
-                        continue;
-                    }
-
-                    await this.plugin.app.fileManager.trashFile(file);
-
-                    this.idToFileMap.delete(del.note_id);
-                    delete this.plugin.settings.syncedFiles[del.note_id];
-
-                    deletedCount++;
-                    console.debug(
-                        `[Satset Sync] Deleted note: ${existingPath}`
-                    );
-                } catch (err: unknown) {
-                    console.log(
-                        `[Satset Sync] Failed to delete ${existingPath}:`,
-                        err
-                    );
+                // Batch save settings (every 10 items) to persist hashes
+                if ((counts.created + counts.updated + counts.renamed + counts.skipped) % 10 === 0) {
+                    await this.host.saveSettings();
                 }
             }
+            await this.host.saveSettings();
 
-            if (deletedCount > 0) {
-                new Notice(
-                    `${deletedCount} deleted note${deletedCount > 1 ? "s" : ""} moved to trash.`
-                );
+            const next = typeof result.next === "string" && result.next ? result.next : null;
+            if (next === null || notes.length === 0) return "done";
+            if (next === after) {
+                // A page whose next cursor is the one just asked for would be fetched again forever.
+                new Notice("Sync paused: the server returned the same page again. Run sync again later.");
+                return "paused";
             }
-            if (deletedCount > 0 || keptCount > 0) {
-                await this.plugin.saveSettings();
-            }
+            after = next;
+            new Notice("Syncing... (processed " + (counts.created + counts.updated + counts.skipped + counts.renamed) + " notes)");
+        }
+    }
 
-            return { deleted: deletedCount, kept: keptCount };
+    /** Decrypt and write one note. Returns false when the note is held for the next run. */
+    private async syncOneNote(
+        note: SatsetNote, dek: CryptoKey, syncFolder: string, counts: RunCounts
+    ): Promise<boolean> {
+        let title: string;
+        let content: string;
+        try {
+            title = await decryptField(note.title, dek);
+            content = await decryptField(note.content, dek);
+        } catch (err: unknown) {
+            // Nothing is written, so an existing local copy stays as it is.
+            console.log("[Satset Sync] Decrypt failed for " + note.id + ":", err);
+            if (err instanceof NotV3Error) counts.notV3++;
+            else counts.decryptFailed++;
+            return false;
+        }
+
+        // One bad note must not stop the others: it is counted, held and retried next sync.
+        try {
+            const result = await this.writeNoteSmartSync({ ...note, title, content }, syncFolder);
+            counts[result]++;
+            return true;
+        } catch (err: unknown) {
+            console.log("[Satset Sync] Could not write note " + note.id + ":", err);
+            counts.failed++;
+            return false;
+        }
+    }
+
+    /**
+     * Remove local files whose note id is no longer on the server. A file edited since its
+     * last sync is kept as a conflict copy instead. Returns null when the id list could not
+     * be fetched; then nothing is deleted.
+     */
+    private async reconcile(): Promise<{ deleted: number; kept: number } | null> {
+        let ids: Set<string>;
+        try {
+            const result = await this.request("ids") as { ids?: unknown };
+            if (!Array.isArray(result.ids)) throw new PermanentError("Unexpected id list response.");
+            ids = new Set(result.ids.filter((id): id is string => typeof id === "string"));
         } catch (error: unknown) {
             console.log("[Satset Sync] Deletion check failed:", error);
             return null;
         }
+
+        // An empty list against a vault that holds synced notes is more likely a server fault than a
+        // deliberate delete of every note, so nothing is trashed.
+        if (ids.size === 0 && this.idToFileMap.size > 0) {
+            new Notice("Satset listed no notes, so no synced file was deleted. If you removed every note on purpose, delete the files by hand.");
+            return null;
+        }
+
+        const vault = this.host.app.vault;
+        let deletedCount = 0;
+        let keptCount = 0;
+
+        for (const [noteId, existingPath] of [...this.idToFileMap]) {
+            if (ids.has(noteId)) continue;
+
+            const file = vault.getAbstractFileByPath(existingPath);
+            if (!(file instanceof TFile)) continue;
+
+            try {
+                // A missing hash means the last synced state is unknown, so the file is kept too.
+                const localHash = await this.computeBodyHash(await vault.read(file));
+                if (localHash !== this.host.settings.syncedFiles[noteId]) {
+                    const basename = file.basename;
+                    const conflictFilename = await this.backupAsConflict(file);
+                    new Notice('"' + basename + '" was deleted on the web but edited here. \nKept as "' + conflictFilename + '".');
+
+                    this.idToFileMap.delete(noteId);
+                    delete this.host.settings.syncedFiles[noteId];
+                    keptCount++;
+                    continue;
+                }
+
+                await this.host.app.fileManager.trashFile(file);
+
+                this.idToFileMap.delete(noteId);
+                delete this.host.settings.syncedFiles[noteId];
+
+                deletedCount++;
+                console.debug("[Satset Sync] Deleted note: " + existingPath);
+            } catch (err: unknown) {
+                console.log("[Satset Sync] Failed to delete " + existingPath + ":", err);
+            }
+        }
+
+        if (deletedCount > 0) {
+            new Notice(plural(deletedCount, "deleted note") + " moved to trash.");
+        }
+        if (deletedCount > 0 || keptCount > 0) {
+            await this.host.saveSettings();
+        }
+
+        return { deleted: deletedCount, kept: keptCount };
     }
 
     /**
@@ -622,7 +434,7 @@ export class SyncService {
      * from its note id, so the id index never maps the backup. Returns the new file name.
      */
     private async backupAsConflict(file: TFile): Promise<string> {
-        const vault: Vault = this.plugin.app.vault;
+        const vault = this.host.app.vault;
         const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
         const conflictFilename = `${file.basename} (Conflict ${timestamp}).md`;
         const conflictPath = normalizePath(`${file.parent?.path}/${conflictFilename}`);
@@ -647,7 +459,7 @@ export class SyncService {
     private async writeNoteSmartSync(
         note: SatsetNote, folderPath: string
     ): Promise<"created" | "updated" | "renamed" | "skipped"> {
-        const vault: Vault = this.plugin.app.vault;
+        const vault = this.host.app.vault;
         const title = this.sanitizeFilename(note.title || "Untitled");
         const content = this.noteToMarkdown(note);
         const serverHash = await this.computeBodyHash(content);
@@ -661,15 +473,15 @@ export class SyncService {
 
                 const existingUpdatedAt = this.extractFrontmatterValue(existingContent, "updated_at");
                 if (existingUpdatedAt && existingUpdatedAt >= note.updated_at) {
-                    if (!this.plugin.settings.syncedFiles[note.id]) {
+                    if (!this.host.settings.syncedFiles[note.id]) {
                         const localHash = await this.computeBodyHash(existingContent);
-                        this.plugin.settings.syncedFiles[note.id] = localHash;
+                        this.host.settings.syncedFiles[note.id] = localHash;
                     }
                     return "skipped";
                 }
 
                 const localHash = await this.computeBodyHash(existingContent);
-                const lastSyncedHash = this.plugin.settings.syncedFiles[note.id];
+                const lastSyncedHash = this.host.settings.syncedFiles[note.id];
 
                 const isDirty = lastSyncedHash
                     ? localHash !== lastSyncedHash
@@ -685,7 +497,7 @@ export class SyncService {
 
                     await vault.create(targetPath, content);
                     this.idToFileMap.set(note.id, targetPath);
-                    this.plugin.settings.syncedFiles[note.id] = serverHash;
+                    this.host.settings.syncedFiles[note.id] = serverHash;
                     return "updated";
                 }
 
@@ -700,18 +512,18 @@ export class SyncService {
                             await vault.modify(renamedFile, content);
                         }
                         this.idToFileMap.set(note.id, targetPath);
-                        this.plugin.settings.syncedFiles[note.id] = serverHash;
+                        this.host.settings.syncedFiles[note.id] = serverHash;
                         return "renamed";
                     } catch (err: unknown) {
                         console.log(`[Satset Sync] Rename failed for ${note.id}, updating in place:`, err);
                         await vault.modify(existingFile, content);
-                        this.plugin.settings.syncedFiles[note.id] = serverHash;
+                        this.host.settings.syncedFiles[note.id] = serverHash;
                         return "updated";
                     }
                 }
 
                 await vault.modify(existingFile, content);
-                this.plugin.settings.syncedFiles[note.id] = serverHash;
+                this.host.settings.syncedFiles[note.id] = serverHash;
                 return "updated";
             }
         }
@@ -721,12 +533,12 @@ export class SyncService {
 
         await vault.create(targetPath, content);
         this.idToFileMap.set(note.id, targetPath);
-        this.plugin.settings.syncedFiles[note.id] = serverHash;
+        this.host.settings.syncedFiles[note.id] = serverHash;
         return "created";
     }
 
     private async getUniquePath(basePath: string, noteId: string): Promise<string> {
-        const vault: Vault = this.plugin.app.vault;
+        const vault = this.host.app.vault;
         let candidatePath = basePath;
         let counter = 1;
 
@@ -785,7 +597,7 @@ export class SyncService {
     }
 
     private async ensureFolder(path: string): Promise<void> {
-        const vault: Vault = this.plugin.app.vault;
+        const vault = this.host.app.vault;
         const normalizedPath = normalizePath(path);
         if (!vault.getAbstractFileByPath(normalizedPath)) {
             await vault.createFolder(normalizedPath);

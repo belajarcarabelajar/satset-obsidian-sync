@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
     PermanentError,
-    checkSupabaseUrl,
+    checkServerUrl,
     extractFrontmatterValue,
-    holdCursor,
-    isLaterTime,
     isPermanentError,
     renameFrontmatterKey,
     sanitizeFilename,
@@ -139,81 +137,29 @@ describe("renameFrontmatterKey", () => {
     });
 });
 
-describe("holdCursor", () => {
-    test("returns the newest timestamp untouched when nothing is held", () => {
-        expect(holdCursor("2026-01-02T03:04:05.123456+00:00", null)).toBe(
-            "2026-01-02T03:04:05.123456+00:00"
-        );
-    });
-
-    test("stops 1 ms before the earliest held note", () => {
-        expect(holdCursor("2026-01-05T00:00:00.000Z", "2026-01-03T10:00:00.000Z")).toBe(
-            "2026-01-03T09:59:59.999Z"
-        );
-    });
-
-    test("compares mixed timestamp formats as times", () => {
-        expect(holdCursor("2026-01-05T00:00:00Z", "2026-01-03T10:00:00.500000+00:00")).toBe(
-            "2026-01-03T10:00:00.499Z"
-        );
-    });
-
-    test("keeps the newest timestamp when it is already before the held note", () => {
-        expect(holdCursor("2026-01-01T00:00:00+00:00", "2026-01-03T10:00:00.000Z")).toBe(
-            "2026-01-01T00:00:00+00:00"
-        );
-    });
-
-    test("keeps an empty cursor empty", () => {
-        expect(holdCursor("", "2026-01-03T10:00:00.000Z")).toBe("");
-    });
-});
-
-describe("isLaterTime", () => {
-    test("is true for a later time in another format", () => {
-        expect(isLaterTime("2026-01-03T10:00:00.500000+00:00", "2026-01-03T10:00:00.499Z")).toBe(true);
-    });
-
-    test("is false for the same instant written two ways", () => {
-        expect(isLaterTime("2026-01-03T10:00:00+00:00", "2026-01-03T10:00:00.000Z")).toBe(false);
-    });
-
-    test("is false where a string comparison would say later", () => {
-        expect(isLaterTime("2026-01-03T10:00:00Z", "2026-01-03T10:00:00.500Z")).toBe(false);
-    });
-
-    test("is true against an empty cursor", () => {
-        expect(isLaterTime("2026-01-03T10:00:00Z", "")).toBe(true);
-    });
-
-    test("is false for an unparsable candidate", () => {
-        expect(isLaterTime("not a time", "2026-01-03T10:00:00Z")).toBe(false);
-    });
-});
-
-describe("checkSupabaseUrl", () => {
+describe("checkServerUrl", () => {
     test("accepts an https URL", () => {
-        expect(checkSupabaseUrl("https://abc.supabase.co")).toBeNull();
+        expect(checkServerUrl("https://satset.example.test")).toBeNull();
     });
 
     test("rejects a plain http URL", () => {
-        expect(checkSupabaseUrl("http://example.com")).toBe("Supabase URL must use https.");
+        expect(checkServerUrl("http://example.com")).toBe("Server URL must use https.");
     });
 
     test("accepts http on localhost", () => {
-        expect(checkSupabaseUrl("http://localhost:54321")).toBeNull();
+        expect(checkServerUrl("http://localhost:8787")).toBeNull();
     });
 
     test("accepts http on 127.0.0.1", () => {
-        expect(checkSupabaseUrl("http://127.0.0.1:54321")).toBeNull();
+        expect(checkServerUrl("http://127.0.0.1:8787")).toBeNull();
     });
 
     test("rejects a host that only starts with localhost", () => {
-        expect(checkSupabaseUrl("http://localhost.example.com")).toBe("Supabase URL must use https.");
+        expect(checkServerUrl("http://localhost.example.com")).toBe("Server URL must use https.");
     });
 
     test("rejects text that is not a URL", () => {
-        expect(checkSupabaseUrl("not a url")).toBe("Supabase URL is not a valid URL.");
+        expect(checkServerUrl("not a url")).toBe("Server URL is not a valid URL.");
     });
 });
 
