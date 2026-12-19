@@ -376,6 +376,13 @@ export class SyncService {
             return null;
         }
 
+        // An empty list against a vault that holds synced notes is more likely a server fault than a
+        // deliberate delete of every note, so nothing is trashed.
+        if (ids.size === 0 && this.idToFileMap.size > 0) {
+            new Notice("Satset listed no notes, so no synced file was deleted. If you removed every note on purpose, delete the files by hand.");
+            return null;
+        }
+
         const vault = this.host.app.vault;
         let deletedCount = 0;
         let keptCount = 0;

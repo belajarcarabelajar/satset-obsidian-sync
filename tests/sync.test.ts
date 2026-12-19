@@ -396,6 +396,21 @@ describe("reconcile by id list", () => {
         expect(text).toContain("my local edit");
     });
 
+    test("deletes nothing and warns when the server lists no ids while synced files exist", async () => {
+        let run = 0;
+        const env = makeEnv({
+            key: keyOk,
+            notes: (after) => (after === null ? ok({ notes: [note(V0, T1), note(V1, T2)], next: null }) : ok({ notes: [], next: null })),
+            ids: () => (++run === 1 ? ok({ ids: [V0.id, V1.id] }) : ok({ ids: [] })),
+        });
+        await env.service.syncNotes();
+        await env.service.syncNotes();
+
+        expect(env.trashed).toEqual([]);
+        expect(env.vault.paths().length).toBe(2);
+        expect(notices.some((n) => n.includes("listed no notes"))).toBe(true);
+    });
+
     test("deletes nothing when the ids call fails", async () => {
         let run = 0;
         const env = makeEnv({

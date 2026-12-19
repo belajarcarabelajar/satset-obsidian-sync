@@ -1,4 +1,4 @@
-> **Version 2.0.0 (December 2026).** Version 2.0.0 syncs from the current Satset API with a **read key** and your **encryption passphrase**. Version 1.3.0 and older no longer work: they call a sync server that was shut down when Satset moved to Cloudflare. After updating, create a read key and connect again (see [Getting Started](#-getting-started)); your sync folder and interval are kept.
+> **Version 2.0.0 (December 2026, not released yet).** This branch is version 2.0.0, which syncs from the current Satset API with a **read key** and your **encryption passphrase**. Version 1.3.0 and older no longer work: they call a sync server that was shut down when Satset moved to Cloudflare. Once a 2.0.0 release is listed under [Releases](https://github.com/belajarcarabelajar/satset-obsidian-sync/releases), update, create a read key and connect again (see [Getting Started](#-getting-started)); your sync folder and interval are kept.
 >
 > Obsidian sync needs a Satset **Pro** or **Team** plan.
 
@@ -20,7 +20,7 @@ Synchronize your [Satset Note-taking](https://satset-notetaking.pages.dev) notes
 
 ### Manual Installation from GitHub Releases (Recommended)
 
-1. Open the [latest release](https://github.com/belajarcarabelajar/satset-obsidian-sync/releases/latest) and download these three files:
+1. Open [Releases](https://github.com/belajarcarabelajar/satset-obsidian-sync/releases), pick release 2.0.0 or later (older releases cannot connect to the current Satset), and download these three files:
    - `main.js`
    - `manifest.json`
    - `styles.css`
@@ -67,7 +67,7 @@ If you have not done so yet, set an encryption passphrase in the Satset web app.
 4. Click **Connect**. The plugin checks the key and unlocks your data key with the passphrase
 5. You should see **✅ Connected as <your-email@example.com>**
 
-> **Note**: The read key and the passphrase are stored in plaintext in the plugin's `data.json` file. They are sent only to your Satset server (the passphrase never leaves your device). See [Security Overview](docs/SECURITY_OVERVIEW.md).
+> **Note**: The read key and the passphrase are stored in plaintext in the plugin's `data.json` file. Only the read key is sent, and only to your Satset server; the passphrase never leaves your device. See [Security Overview](docs/SECURITY_OVERVIEW.md).
 
 ### 5. Sync Your Notes
 
@@ -103,10 +103,10 @@ Your notes will appear in the `Satset/` folder (configurable in settings).
 
 From version 2.0.0:
 
-- Notes are end-to-end encrypted in the Satset web app with **AES-GCM 256-bit** under a random data key; the server stores only ciphertext and that data key wrapped by a key derived from your encryption passphrase (**PBKDF2-SHA256, 600,000 iterations**)
+- Notes are end-to-end encrypted in the Satset web app with **AES-GCM 256-bit** under a random data key; the server stores encrypted notes only as ciphertext, plus that data key wrapped by a key derived from your encryption passphrase (**PBKDF2-SHA256, 600,000 iterations**)
 - The plugin uses a **read key** (an API key that can only read your notes) to fetch ciphertext and the wrapped data key, then unwraps and decrypts on your device with your passphrase
 - Your passphrase is saved in the plugin's `data.json`, so anyone with a copy of your vault folder can read every synced note
-- The plugin sends requests only to the Satset server URL in its settings (default `https://satset.belajarcarabelajar.com`), over HTTPS
+- The plugin sends requests only to the Satset server URL in its settings (default `https://satset.belajarcarabelajar.com`), over HTTPS (plain HTTP is accepted only for `localhost` and `127.0.0.1`)
 - No third-party servers or analytics are involved
 
 ## 🏗 How It Works
