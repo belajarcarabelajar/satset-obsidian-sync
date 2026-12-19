@@ -11,7 +11,7 @@ import {
 } from "../src/crypto";
 
 // Hard-coded from satset server/test/fixtures/sync-vector.json so drift between the repos fails here.
-const FIXTURE_SHA256 = "bdd4092d90a8c30cb205a20e2d471d239e0cc35bc68eec4bab9485d95f9f09f4";
+const FIXTURE_SHA256 = "b5babaa6cebdc34acb3740800d2d0b26754a4ffb2f960d85f1010943688b0aba";
 
 const fixtureBytes = readFileSync(join(import.meta.dir, "fixtures", "sync-vector.json"));
 const vector = JSON.parse(fixtureBytes.toString("utf8")) as {

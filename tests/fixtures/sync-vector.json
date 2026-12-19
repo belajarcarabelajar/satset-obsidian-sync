@@ -2,30 +2,30 @@
   "passphrase": "vektor-uji-satset-2026",
   "wrongPassphrase": "vektor-uji-satset-2025",
   "user_key": {
-    "wrapped_dek_pass": "61b1G/JKl5DLo+xh.SpJ/x9MS/lHCk1bZ2EYNI+FjY/eE14pgLJBKnazrzJEHG/ai5KYfdxkv+rE8Y9Gs",
-    "pass_salt": "oar4qa3cAefCqCAL2GNFrA==",
+    "wrapped_dek_pass": "0xntJoI7YDiGFXW0.k4QEb+ZA/yAJJnsGlaqB1Ml+sm5LMaK11MIVGyFZeX+mYka0lqhidmykf/YWHKic",
+    "pass_salt": "VIq0nrArT4E9GbCgMEJitQ==",
     "kdf": "PBKDF2-SHA256",
     "kdf_iterations": 600000,
-    "key_id": "6f9838d9-3e58-48c2-a29b-dc706d2f56ba"
+    "key_id": "00000000-0000-4000-8000-0000000000c0"
   },
   "notes": [
     {
-      "id": "ee378d02-9519-4778-a5c6-8682a644f4e5",
-      "title": "v3|6f9838d9-3e58-48c2-a29b-dc706d2f56ba|+LQYfsrqYtuY4CXo|mIXPYyV6624FQylz5vvknJZZjA8OiuntQJomJ5CTYRKrbY2xbdDUf9XAiQ==",
-      "content": "v3|6f9838d9-3e58-48c2-a29b-dc706d2f56ba|ArlB1N7RXfa7NLhS|2Ao6nB/fedeJ8R8w5AMXfMU/wTGBOvjx0pUjwBTxA//GfZUDXOZ73avZpQ/0Uf+kQPou05QiTMEK2qBL7M7VMeu+8k+u23tWAkuZ23/kXIJZsiVA+nVpI0qwjQ==",
+      "id": "00000000-0000-4000-8000-0000000000c1",
+      "title": "v3|00000000-0000-4000-8000-0000000000c0|Xn3Wzpd0HMcwQQHd|HRmU7GEwlzmuW+PLst6481VxgPkmzj3+o250uqqhUr5N89XvAONuePxRDA==",
+      "content": "v3|00000000-0000-4000-8000-0000000000c0|5fRVr7+ci3p9GHym|Xd+6+uH4hI8erO2pxujyYJIffYeJXkxs0CEM5tWQbsirVmzSb4daiF7pDQDfCmzCkIiTGt2psVHF69MmvH7rgS9LrkugpUYtlqaEIF4tCOeuFF+kB7DTqSJkLA==",
       "plain_title": "Catatan rahasia: 你好 ✓",
       "plain_content": "Rapat jam 09.00 di ruang kecil, bawa laptop. Kopi ☕ dan teh, Ünïcödé."
     },
     {
-      "id": "6d8e54a6-f9a5-4a6e-91d7-88b5d00ca5a2",
-      "title": "v3|6f9838d9-3e58-48c2-a29b-dc706d2f56ba|0Ra++tFymLzUGD1n|oqd64jDd+G4YkUt9cb0duSRo9y4Q2+jV9lu6v53QhiBrkwVL4zW2",
-      "content": "v3|6f9838d9-3e58-48c2-a29b-dc706d2f56ba|KNIrIM2cHKKP+1At|1buXCcvOYex0TD8FP93+vvKJfpy8r7X4HZMVgmufvJJmnQJn8Uy7r4aBa51b0Idb+DtxkwXsfSFS/aR2cqXT0P7YMQV8rtZjGFbdG+WJPCRhIdn63t3FjYT7V8de0LJhww==",
+      "id": "00000000-0000-4000-8000-0000000000c2",
+      "title": "v3|00000000-0000-4000-8000-0000000000c0|toJEmWn244W29AFU|P6VOWgWr1xROGt21T8RsNP/os98K7mYUhjHUSa8zRiBnE/rb8c9Q",
+      "content": "v3|00000000-0000-4000-8000-0000000000c0|BnXSqS4jMcjxuYTU|Oj3bir8nLD/8craodL4Ok1Mb5lBREzap+0xAqVJNHJqsHkz8/o/h8KP51ym87RAs6J+IE8sgeX1jwyjJp/JqrV/2iOQPBFVjj8vd/tFcIpck+6M5g07YwSgWEVKrDKQHKw==",
       "plain_title": "Daftar belanja mingguan",
       "plain_content": "# Belanja\n\n- beras 5 kg\n- telur 1 kg\n- **kopi** bubuk\n\n> catatan: cek promo dulu\n"
     },
     {
-      "id": "4a3b5ffe-9ea9-4f79-b4b6-d663cf6ad3ff",
-      "title": "v3|6f9838d9-3e58-48c2-a29b-dc706d2f56ba|k5COVrM7ByW5ePJj|Fwz+AwUvWlCBAhPtlxIQJT00mKi7h7Jujad8WpDolQ==",
+      "id": "00000000-0000-4000-8000-0000000000c3",
+      "title": "v3|00000000-0000-4000-8000-0000000000c0|jpJF2R0d95sHAQSb|F+n41qkVOBou8eP0GloWC11SepWuL4MFsXrS0doBlg==",
       "content": "",
       "plain_title": "Judul tanpa isi",
       "plain_content": ""

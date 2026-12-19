@@ -1,6 +1,6 @@
 # Security Overview: Satset Sync for Obsidian
 
-This document describes the security model of the Satset Sync plugin from version 2.0.0 (port in progress, not released yet). Version 1.3.0 and older no longer work.
+This document describes the security model of the Satset Sync plugin from version 2.0.0. Version 1.3.0 and older no longer work.
 
 ## Encryption Model
 

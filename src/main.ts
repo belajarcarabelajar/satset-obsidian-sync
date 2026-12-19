@@ -13,7 +13,7 @@ import {
     SatsetSyncSettings,
     DEFAULT_SETTINGS,
     SatsetSyncSettingTab,
-    clampSyncIntervalMinutes,
+    migrateSettings,
 } from "./settings";
 import { SyncService } from "./sync";
 
@@ -60,11 +60,12 @@ export default class SatsetSyncPlugin extends Plugin {
     }
 
     async loadSettings() {
-        this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
-        // data.json can be edited by hand, so the stored interval is not trusted.
-        this.settings.syncIntervalMinutes = clampSyncIntervalMinutes(
-            this.settings.syncIntervalMinutes
-        );
+        const data: unknown = await this.loadData();
+        this.settings = migrateSettings(data);
+        // Rewrite data.json at once so fields of the retired sync server do not linger on disk.
+        if (typeof data === "object" && data !== null && Object.keys(data).some(k => !(k in this.settings))) {
+            await this.saveSettings();
+        }
     }
 
     async saveSettings() {
@@ -88,7 +89,7 @@ export default class SatsetSyncPlugin extends Plugin {
         this.stopAutoSync();
 
         const minutes = this.settings.syncIntervalMinutes;
-        if (minutes <= 0 || !this.settings.apiKey) return;
+        if (minutes <= 0 || !this.settings.apiKey || !this.settings.passphrase) return;
 
         // setInterval takes a signed 32-bit delay; a larger value fires almost at once.
         const ms = Math.min(minutes * 60 * 1000, 2147483647);

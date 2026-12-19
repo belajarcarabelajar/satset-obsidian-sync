@@ -80,39 +80,16 @@ export function renameFrontmatterKey(content: string, fromKey: string, toKey: st
     return content.slice(0, span.start) + block + content.slice(span.end);
 }
 
-/** True when `candidate` is a later instant than `reference`. An empty or unparsable reference counts as earliest. */
-export function isLaterTime(candidate: string, reference: string): boolean {
-    const candidateMs = Date.parse(candidate);
-    if (Number.isNaN(candidateMs)) return false;
-    const referenceMs = Date.parse(reference);
-    if (Number.isNaN(referenceMs)) return true;
-    return candidateMs > referenceMs;
-}
-
-/**
- * Cursor to save after a run: the earlier of `newest` and 1 ms before the earliest
- * note that could not be written, so the next sync fetches that note again.
- */
-export function holdCursor(newest: string, earliestHeld: string | null): string {
-    // Return the server string as is: a Date round trip drops sub-millisecond digits and would refetch the last note forever.
-    if (earliestHeld === null) return newest;
-    const newestMs = Date.parse(newest);
-    if (Number.isNaN(newestMs)) return newest;
-    const heldMs = Date.parse(earliestHeld) - 1;
-    if (Number.isNaN(heldMs) || newestMs <= heldMs) return newest;
-    return new Date(heldMs).toISOString();
-}
-
-/** Returns an error message when the API key must not be sent to this URL, else null. */
-export function checkSupabaseUrl(supabaseUrl: string): string | null {
+/** Returns an error message when the read key must not be sent to this URL, else null. */
+export function checkServerUrl(serverUrl: string): string | null {
     let parsed: URL;
     try {
-        parsed = new URL(supabaseUrl);
+        parsed = new URL(serverUrl);
     } catch {
-        return "Supabase URL is not a valid URL.";
+        return "Server URL is not a valid URL.";
     }
     if (parsed.protocol === "https:") return null;
     const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
     if (parsed.protocol === "http:" && local) return null;
-    return "Supabase URL must use https.";
+    return "Server URL must use https.";
 }
